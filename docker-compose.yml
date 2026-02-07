@@ -1,0 +1,220 @@
+version: "3.8"
+
+services:
+  # Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: luxe_clinic_postgres
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASS}
+      POSTGRES_DB: ${DB_NAME}
+    ports:
+      - "${DB_EXPOSE_PORT}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - clinic_network
+
+  # Cache
+  redis:
+    image: redis:alpine
+    container_name: luxe_clinic_redis
+    ports:
+      - "${REDIS_EXPOSE_PORT}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - clinic_network
+
+  # Go Backend Service
+  backend:
+    build:
+      context: ./apps/backend-api
+      dockerfile: Dockerfile
+    container_name: luxe_clinic_backend
+    ports:
+      - "${BACKEND_PORT}:8000"
+    environment:
+      - PORT=8000
+      - DB_HOST=postgres
+      - DB_USER=${DB_USER}
+      - DB_PASS=${DB_PASS}
+      - DB_NAME=${DB_NAME}
+      - DB_PORT=5432
+      - REDIS_ADDR=${REDIS_ADDR}
+      - JWT_SECRET=${JWT_SECRET}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - clinic_network
+
+  # Admin Web Portal (Next.js)
+  admin-portal:
+    build:
+      context: ./apps/admin-portal
+      dockerfile: Dockerfile
+    container_name: luxe_clinic_admin
+    ports:
+      - "${ADMIN_PORT}:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost/api
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - clinic_network
+
+  # Customer Mobile App (Expo Web)
+  customer-app:
+    build:
+      context: ./apps/mobile-app
+      dockerfile: Dockerfile
+    container_name: luxe_clinic_customer
+    ports:
+      - "${MOBILE_WEB_PORT}:80"
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - clinic_network
+
+  # Nginx Gateway
+  nginx:
+    image: nginx:alpine
+    container_name: luxe_clinic_gateway
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${SSL_CERT_PATH}:/etc/nginx/certs:ro
+      - ${CERTBOT_WWW_PATH}:/var/www/certbot:ro
+    depends_on:
+      - backend
+      - admin-portal
+      - customer-app
+    networks:
+      - clinic_network
+
+  # SSL: Certbot
+  certbot:
+    image: certbot/certbot:latest
+    container_name: luxe_clinic_certbot
+    volumes:
+      - ${SSL_CERT_PATH}:/etc/letsencrypt
+      - ${CERTBOT_WWW_PATH}:/var/www/certbot
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'"
+    networks:
+      - clinic_network
+
+  # Monitoring & Logging
+  prometheus:
+    image: prom/prometheus
+    container_name: luxe_clinic_prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - clinic_network
+
+  grafana:
+    image: grafana/grafana
+    container_name: luxe_clinic_grafana
+    ports:
+      - "3001:3000"
+    networks:
+      - clinic_network
+
+  loki:
+    image: grafana/loki:latest
+    container_name: luxe_clinic_loki
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./infrastructure/loki/loki-config.yml:/etc/loki/local-config.yaml
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - clinic_network
+
+  promtail:
+    image: grafana/promtail:latest
+    container_name: luxe_clinic_promtail
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./infrastructure/promtail/promtail-config.yml:/etc/promtail/config.yml
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    networks:
+      - clinic_network
+
+  # Database Migrations
+  migrate:
+    image: migrate/migrate
+    container_name: luxe_clinic_migrations
+    volumes:
+      - ./apps/backend-api/migrations:/migrations
+    command:
+      - -path=/migrations/
+      - -database=postgres://${DB_USER}:${DB_PASS}@postgres:5432/${DB_NAME}?sslmode=disable
+      - up
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - clinic_network
+
+  # DB Tools: PgAdmin
+  pgadmin:
+    image: dpage/pgadmin4
+    container_name: luxe_clinic_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@luxe.com
+      PGADMIN_DEFAULT_PASSWORD: password123
+    ports:
+      - "5050:80"
+    networks:
+      - clinic_network
+
+  # Database Backup (runs daily at 2 AM)
+  backup:
+    image: postgres:15-alpine
+    container_name: luxe_clinic_backup
+    volumes:
+      - ./infrastructure/backup/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    environment:
+      - DB_HOST=postgres
+      - DB_USER=${DB_USER}
+      - DB_PASS=${DB_PASS}
+      - DB_NAME=${DB_NAME}
+      - RETENTION_DAYS=7
+    entrypoint: ["/bin/sh", "-c", "chmod +x /backup.sh && /backup.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - clinic_network
+    profiles:
+      - backup
+
+networks:
+  clinic_network:
+    driver: bridge
+
+volumes:
+  postgres_data:

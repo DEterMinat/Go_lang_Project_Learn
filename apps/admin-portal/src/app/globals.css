@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@theme {
+  /* Metrics */
+  --spacing-container: 1rem;
+
+  /* Fonts */
+  --font-display: var(--font-inter);
+  --font-serif: var(--font-playfair);
+
+  /* Force Gold Theme Variables */
+  --color-primary: #edbc1d;
+  --color-primary-content: #ffffff;
+  
+  --color-secondary: #000000;
+  --color-accent: #9a884c;
+  
+  --color-background-light: #fcfbf8;
+  --color-background-dark: #1a1814;
+  --color-cream-sidebar: #f8f5ee;
+  
+  --color-text-dark: #1b180d;
+  --color-text-accent: #9a884c;
+  
+  --color-border-light: #e7e2cf;
+  --color-border-dark: #3d3828;
+}
+
+:root {
+  --background: #fcfbf8;
+  --foreground: #1b180d;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-display), Arial, Helvetica, sans-serif;
+}
